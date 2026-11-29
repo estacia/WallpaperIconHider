@@ -6,7 +6,9 @@ A lightweight Windows utility that automatically hides desktop icons after a con
 
 * Automatically hides Windows desktop icons after mouse inactivity.
 * Configurable inactivity delay from 1 to 10 seconds.
-* Desktop icons reappear immediately when the mouse moves.
+* Optional smooth desktop-icon fade animations when hiding and showing icons.
+* Independent fade-in and fade-out durations (100–1000 ms).
+* Desktop icons reappear when the mouse moves; an in-progress fade-out reverses smoothly.
 * Optional mouse cursor hiding together with desktop icons.
 * Prevents icon hiding while a maximized or fullscreen window covers the screen.
 * Enable / disable surveillance from the system tray.
@@ -35,6 +37,18 @@ The diagnostic log is stored in:
 `%LOCALAPPDATA%\\\\WallpaperIconHider\\\\log.txt`
 
 The log is automatically recreated when it reaches 200 MB.
+
+Fade settings are stored in the same `settings.json` file:
+
+* `FadeAnimationsEnabled`: enables or disables fade animations.
+* `FadeInDurationMilliseconds`: fade-in duration (default: 250 ms).
+* `FadeOutDurationMilliseconds`: fade-out duration (default: 350 ms).
+
+The settings can be changed from the system-tray menu under **Settings**.
+The fade implementation temporarily applies layered-window opacity to the
+Windows desktop icon ListView. If the desktop icon window cannot be located
+or opacity cannot be applied, the application falls back to the original
+instant show/hide behavior.
 
 ## Installation
 

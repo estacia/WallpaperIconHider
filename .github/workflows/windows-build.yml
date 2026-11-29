@@ -1,0 +1,41 @@
+name: Windows build
+
+on:
+  push:
+    branches:
+      - master
+      - feature/desktop-icon-fade
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore WallpaperIconHider.slnx
+
+      - name: Build Release
+        run: dotnet build WallpaperIconHider.slnx --configuration Release --no-restore
+
+      - name: Publish self-contained Windows x64
+        run: dotnet publish WallpaperIconHider/WallpaperIconHider.csproj --configuration Release --runtime win-x64 --self-contained true --output artifacts/win-x64
+
+      - name: Upload Windows x64 build
+        uses: actions/upload-artifact@v4
+        with:
+          name: WallpaperIconHider-win-x64
+          path: artifacts/win-x64/
+          if-no-files-found: error
