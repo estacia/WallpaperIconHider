@@ -151,8 +151,28 @@ class Program
     private const int MinimumDelaySeconds = 1;
     private const int MaximumDelaySeconds = 10;
 
+    private const bool DefaultFadeAnimationsEnabled = true;
+    private const int DefaultFadeInDurationMilliseconds = 250;
+    private const int DefaultFadeOutDurationMilliseconds = 350;
+    private const int MinimumFadeDurationMilliseconds = 100;
+    private const int MaximumFadeDurationMilliseconds = 1000;
+
+    private static readonly int[] FadeDurationOptions =
+    {
+        100, 150, 200, 250, 300, 400, 500, 750, 1000
+    };
+
     private static int inactivityDelaySeconds =
         DefaultInactivityDelaySeconds;
+
+    private static bool fadeAnimationsEnabled =
+        DefaultFadeAnimationsEnabled;
+
+    private static int fadeInDurationMilliseconds =
+        DefaultFadeInDurationMilliseconds;
+
+    private static int fadeOutDurationMilliseconds =
+        DefaultFadeOutDurationMilliseconds;
 
     private static bool programEnabled = true;
     private static bool iconsAreVisible = true;
@@ -173,6 +193,8 @@ class Program
 
     private static NotifyIcon? trayIcon;
     private static System.Windows.Forms.Timer? mouseTimer;
+    // Controls opacity of the actual Windows desktop icon ListView.
+    private static DesktopIconFadeController? iconFadeController;
 
     // Icônes de la zone de notification.
     // Elles sont embarquées directement dans l'exécutable.
@@ -391,6 +413,15 @@ class Program
 
         public bool HideCursorWithIcons { get; set; } = false;
 
+        public bool FadeAnimationsEnabled { get; set; } =
+            DefaultFadeAnimationsEnabled;
+
+        public int FadeInDurationMilliseconds { get; set; } =
+            DefaultFadeInDurationMilliseconds;
+
+        public int FadeOutDurationMilliseconds { get; set; } =
+            DefaultFadeOutDurationMilliseconds;
+
         public string? InstalledExecutablePath { get; set; }
     }
 
@@ -459,6 +490,21 @@ class Program
             hideCursorWithIcons =
                 settings.HideCursorWithIcons;
 
+            fadeAnimationsEnabled =
+                settings.FadeAnimationsEnabled;
+
+            fadeInDurationMilliseconds =
+                settings.FadeInDurationMilliseconds >= MinimumFadeDurationMilliseconds &&
+                settings.FadeInDurationMilliseconds <= MaximumFadeDurationMilliseconds
+                    ? settings.FadeInDurationMilliseconds
+                    : DefaultFadeInDurationMilliseconds;
+
+            fadeOutDurationMilliseconds =
+                settings.FadeOutDurationMilliseconds >= MinimumFadeDurationMilliseconds &&
+                settings.FadeOutDurationMilliseconds <= MaximumFadeDurationMilliseconds
+                    ? settings.FadeOutDurationMilliseconds
+                    : DefaultFadeOutDurationMilliseconds;
+
             installedExecutablePath =
                 settings.InstalledExecutablePath;
         }
@@ -468,6 +514,9 @@ class Program
                 DefaultInactivityDelaySeconds;
 
             startWithWindows = false;
+            fadeAnimationsEnabled = DefaultFadeAnimationsEnabled;
+            fadeInDurationMilliseconds = DefaultFadeInDurationMilliseconds;
+            fadeOutDurationMilliseconds = DefaultFadeOutDurationMilliseconds;
             installedExecutablePath = null;
         }
     }
@@ -493,6 +542,15 @@ class Program
 
                     HideCursorWithIcons =
                         hideCursorWithIcons,
+
+                    FadeAnimationsEnabled =
+                        fadeAnimationsEnabled,
+
+                    FadeInDurationMilliseconds =
+                        fadeInDurationMilliseconds,
+
+                    FadeOutDurationMilliseconds =
+                        fadeOutDurationMilliseconds,
 
                     InstalledExecutablePath =
                         installedExecutablePath
@@ -1657,13 +1715,574 @@ class Program
         ReplaceSystemCursorsWithInvisible();
     }
 
+    // --------------------------------------------------------------------
+    // ANIMATION DES ICÔNES DU BUREAU WINDOWS
+    // --------------------------------------------------------------------
+
+    // Wallpaper Engine expose uniquement des commandes instantanées.
+    // Pour obtenir un fondu réel, on applique temporairement WS_EX_LAYERED
+    // au contrôle SysListView32 qui dessine les icônes du bureau.
+    //
+    // Le style est retiré après un fondu entrant et après que Wallpaper
+    // Engine a terminé le masquage. Cela évite de laisser Explorer dans un
+    // état transparent lorsque l'application est arrêtée normalement.
+    private sealed class DesktopIconFadeController : IDisposable
+    {
+        private const int GWL_EXSTYLE = -20;
+        private const long WS_EX_LAYERED = 0x00080000L;
+        private const uint LWA_ALPHA = 0x00000002;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_FRAMECHANGED = 0x0020;
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll", EntryPoint = "EnumWindows", SetLastError = true)]
+        private static extern bool EnumWindows(
+            EnumWindowsProc callback,
+            IntPtr lParam);
+
+        [DllImport("user32.dll", EntryPoint = "FindWindowExW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr FindWindowEx(
+            IntPtr parent,
+            IntPtr childAfter,
+            string className,
+            string? windowName);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+        private static extern IntPtr GetWindowLongPtr64(
+            IntPtr hWnd,
+            int index);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+        private static extern int GetWindowLong32(
+            IntPtr hWnd,
+            int index);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+        private static extern IntPtr SetWindowLongPtr64(
+            IntPtr hWnd,
+            int index,
+            IntPtr value);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+        private static extern int SetWindowLong32(
+            IntPtr hWnd,
+            int index,
+            int value);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetLayeredWindowAttributes(
+            IntPtr hWnd,
+            uint colorKey,
+            byte alpha,
+            uint flags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(
+            IntPtr hWnd,
+            IntPtr insertAfter,
+            int x,
+            int y,
+            int width,
+            int height,
+            uint flags);
+
+        private readonly System.Windows.Forms.Timer timer =
+            new System.Windows.Forms.Timer { Interval = 16 };
+
+        // true signifie que WS_EX_LAYERED était déjà présent avant notre
+        // intervention. Dans le cas contraire, nous retirons le style
+        // lorsque l'animation est terminée.
+        private readonly Dictionary<IntPtr, bool> originalLayeredStyles =
+            new Dictionary<IntPtr, bool>();
+
+        private List<IntPtr> desktopIconWindows =
+            new List<IntPtr>();
+
+        private byte currentAlpha = 255;
+        private byte animationStartAlpha = 255;
+        private byte animationTargetAlpha = 255;
+        private DateTime animationStartedAt;
+        private int animationDurationMilliseconds;
+        private Action<bool>? animationCompleted;
+
+        public bool IsAnimating { get; private set; }
+
+        public byte TargetAlpha => animationTargetAlpha;
+
+        public DesktopIconFadeController()
+        {
+            timer.Tick += OnTimerTick;
+        }
+
+        // Prépare les icônes à réapparaître à 0 % d'opacité avant d'envoyer
+        // showIcons à Wallpaper Engine.
+        public bool PrepareForShow()
+        {
+            timer.Stop();
+            IsAnimating = false;
+            animationCompleted = null;
+
+            if (!RefreshDesktopIconWindows() ||
+                !ApplyAlpha(0))
+            {
+                Restore();
+                return false;
+            }
+
+            currentAlpha = 0;
+            animationStartAlpha = 0;
+            animationTargetAlpha = 0;
+            return true;
+        }
+
+        // Lance ou inverse une animation à partir de l'opacité réellement
+        // atteinte. Une nouvelle demande remplace proprement l'ancienne.
+        public bool AnimateTo(
+            byte targetAlpha,
+            int durationMilliseconds,
+            Action<bool>? completed)
+        {
+            if (!RefreshDesktopIconWindows() ||
+                !ApplyAlpha(currentAlpha))
+            {
+                Restore();
+                return false;
+            }
+
+            timer.Stop();
+
+            animationStartAlpha = currentAlpha;
+            animationTargetAlpha = targetAlpha;
+            animationDurationMilliseconds =
+                Math.Max(1, durationMilliseconds);
+
+            animationStartedAt = DateTime.UtcNow;
+            animationCompleted = completed;
+            IsAnimating = true;
+
+            if (animationStartAlpha == animationTargetAlpha)
+            {
+                CompleteAnimation(true);
+            }
+            else
+            {
+                timer.Start();
+            }
+
+            return true;
+        }
+
+        private void OnTimerTick(object? sender, EventArgs e)
+        {
+            double elapsedMilliseconds =
+                (DateTime.UtcNow - animationStartedAt).TotalMilliseconds;
+
+            double progress =
+                Math.Clamp(
+                    elapsedMilliseconds / animationDurationMilliseconds,
+                    0.0,
+                    1.0);
+
+            // Smoothstep : vitesse nulle au début et à la fin du fondu.
+            double eased =
+                progress * progress * (3.0 - 2.0 * progress);
+
+            double interpolatedAlpha =
+                animationStartAlpha +
+                (animationTargetAlpha - animationStartAlpha) * eased;
+
+            byte alpha =
+                (byte)Math.Clamp(
+                    (int)Math.Round(interpolatedAlpha),
+                    0,
+                    255);
+
+            if (!ApplyAlpha(alpha))
+            {
+                CompleteAnimation(false);
+                return;
+            }
+
+            currentAlpha = alpha;
+
+            if (progress >= 1.0)
+            {
+                CompleteAnimation(true);
+            }
+        }
+
+        private void CompleteAnimation(bool success)
+        {
+            timer.Stop();
+            IsAnimating = false;
+
+            if (success)
+            {
+                currentAlpha = animationTargetAlpha;
+
+                // À pleine opacité, retirer le style ajouté pour l'animation.
+                // À 0 %, il reste actif jusqu'à ce que Wallpaper Engine masque
+                // le contrôle.
+                if (animationTargetAlpha == 255)
+                    RestoreLayeredStyles();
+            }
+            else
+            {
+                RestoreLayeredStyles();
+                currentAlpha = 255;
+                animationTargetAlpha = 255;
+            }
+
+            Action<bool>? callback = animationCompleted;
+            animationCompleted = null;
+            callback?.Invoke(success);
+        }
+
+        // Appelé une fois hideIcons terminé : le contrôle est déjà masqué,
+        // nous pouvons donc retirer le style layered sans flash visuel.
+        public void ReleaseWhileHidden()
+        {
+            Restore();
+        }
+
+        public void Restore()
+        {
+            timer.Stop();
+            IsAnimating = false;
+            animationCompleted = null;
+            RestoreLayeredStyles();
+            currentAlpha = 255;
+            animationStartAlpha = 255;
+            animationTargetAlpha = 255;
+        }
+
+        private bool RefreshDesktopIconWindows()
+        {
+            List<IntPtr> foundWindows =
+                FindDesktopIconListViews();
+
+            if (foundWindows.Count == 0)
+                return false;
+
+            HashSet<IntPtr> foundSet =
+                new HashSet<IntPtr>(foundWindows);
+
+            // Restaurer les anciennes fenêtres si Explorer les a recréées.
+            foreach (IntPtr staleWindow in
+                originalLayeredStyles.Keys
+                    .Where(hWnd => !foundSet.Contains(hWnd))
+                    .ToArray())
+            {
+                RestoreWindowStyle(
+                    staleWindow,
+                    originalLayeredStyles[staleWindow]);
+
+                originalLayeredStyles.Remove(staleWindow);
+            }
+
+            desktopIconWindows = foundWindows;
+
+            foreach (IntPtr hWnd in desktopIconWindows)
+            {
+                if (!EnsureLayeredStyle(hWnd))
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static List<IntPtr> FindDesktopIconListViews()
+        {
+            HashSet<IntPtr> found =
+                new HashSet<IntPtr>();
+
+            EnumWindowsProc callback =
+                (topLevelWindow, _) =>
+                {
+                    IntPtr desktopView =
+                        FindWindowEx(
+                            topLevelWindow,
+                            IntPtr.Zero,
+                            "SHELLDLL_DefView",
+                            null);
+
+                    if (desktopView != IntPtr.Zero)
+                    {
+                        IntPtr listView =
+                            FindWindowEx(
+                                desktopView,
+                                IntPtr.Zero,
+                                "SysListView32",
+                                null);
+
+                        if (listView != IntPtr.Zero)
+                            found.Add(listView);
+                    }
+
+                    return true;
+                };
+
+            EnumWindows(callback, IntPtr.Zero);
+
+            return found.ToList();
+        }
+
+        private bool EnsureLayeredStyle(IntPtr hWnd)
+        {
+            if (!IsWindow(hWnd))
+                return false;
+
+            if (originalLayeredStyles.ContainsKey(hWnd))
+                return true;
+
+            long extendedStyle =
+                GetWindowLongPtrCompat(
+                    hWnd,
+                    GWL_EXSTYLE).ToInt64();
+
+            bool wasLayered =
+                (extendedStyle & WS_EX_LAYERED) != 0;
+
+            originalLayeredStyles[hWnd] =
+                wasLayered;
+
+            if (!wasLayered)
+            {
+                if (!TrySetWindowLongPtr(
+                        hWnd,
+                        GWL_EXSTYLE,
+                        new IntPtr(extendedStyle | WS_EX_LAYERED)))
+                {
+                    originalLayeredStyles.Remove(hWnd);
+                    return false;
+                }
+
+                RefreshWindowStyle(hWnd);
+            }
+
+            return true;
+        }
+
+        private bool ApplyAlpha(byte alpha)
+        {
+            int appliedWindows = 0;
+
+            foreach (IntPtr hWnd in desktopIconWindows.ToArray())
+            {
+                if (!IsWindow(hWnd))
+                    continue;
+
+                if (!EnsureLayeredStyle(hWnd))
+                    return false;
+
+                if (!SetLayeredWindowAttributes(
+                        hWnd,
+                        0,
+                        alpha,
+                        LWA_ALPHA))
+                {
+                    return false;
+                }
+
+                appliedWindows++;
+            }
+
+            return appliedWindows > 0;
+        }
+
+        private void RestoreLayeredStyles()
+        {
+            foreach (KeyValuePair<IntPtr, bool> entry in
+                originalLayeredStyles.ToArray())
+            {
+                RestoreWindowStyle(
+                    entry.Key,
+                    entry.Value);
+            }
+
+            originalLayeredStyles.Clear();
+            desktopIconWindows.Clear();
+        }
+
+        private static void RestoreWindowStyle(
+            IntPtr hWnd,
+            bool wasLayered)
+        {
+            if (!IsWindow(hWnd))
+                return;
+
+            if (wasLayered)
+            {
+                // Le contrôle était déjà layered : le rendre à nouveau
+                // pleinement visible sans supprimer son style préexistant.
+                SetLayeredWindowAttributes(
+                    hWnd,
+                    0,
+                    255,
+                    LWA_ALPHA);
+
+                return;
+            }
+
+            long extendedStyle =
+                GetWindowLongPtrCompat(
+                    hWnd,
+                    GWL_EXSTYLE).ToInt64();
+
+            if ((extendedStyle & WS_EX_LAYERED) != 0)
+            {
+                TrySetWindowLongPtr(
+                    hWnd,
+                    GWL_EXSTYLE,
+                    new IntPtr(extendedStyle & ~WS_EX_LAYERED));
+
+                RefreshWindowStyle(hWnd);
+            }
+        }
+
+        private static IntPtr GetWindowLongPtrCompat(
+            IntPtr hWnd,
+            int index)
+        {
+            return IntPtr.Size == 8
+                ? GetWindowLongPtr64(hWnd, index)
+                : new IntPtr(GetWindowLong32(hWnd, index));
+        }
+
+        private static bool TrySetWindowLongPtr(
+            IntPtr hWnd,
+            int index,
+            IntPtr value)
+        {
+            Marshal.SetLastPInvokeError(0);
+
+            if (IntPtr.Size == 8)
+                SetWindowLongPtr64(hWnd, index, value);
+            else
+                SetWindowLong32(hWnd, index, value.ToInt32());
+
+            return Marshal.GetLastPInvokeError() == 0;
+        }
+
+        private static void RefreshWindowStyle(IntPtr hWnd)
+        {
+            SetWindowPos(
+                hWnd,
+                IntPtr.Zero,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE |
+                SWP_NOSIZE |
+                SWP_NOZORDER |
+                SWP_FRAMECHANGED);
+        }
+
+        public void Dispose()
+        {
+            Restore();
+            timer.Tick -= OnTimerTick;
+            timer.Dispose();
+        }
+    }
+
+    private static void CompleteHideIcons(bool waitForWallpaperEngine)
+    {
+        if (!iconsAreVisible)
+            return;
+
+        WriteLog(
+            "HideIcons() : tentative d'envoi " +
+            "de la commande hideIcons.");
+
+        if (SendWallpaperCommand(
+                "hideIcons",
+                waitForWallpaperEngine))
+        {
+            iconsAreVisible = false;
+
+            // Wallpaper Engine a maintenant masqué le contrôle. Restaurer
+            // son style normal évite de laisser Explorer transparent.
+            iconFadeController?.ReleaseWhileHidden();
+
+            WriteLog(
+                "État interne : icônes = CACHÉES.");
+
+            HideMouseCursor();
+        }
+        else
+        {
+            iconFadeController?.Restore();
+
+            WriteLog(
+                "HideIcons() : " +
+                "SendWallpaperCommand() a signalé " +
+                "un ÉCHEC.");
+        }
+    }
+
     private static void ShowIcons()
     {
         ShowMouseCursor();
 
+        // Si la souris bouge pendant le fondu sortant, inverser l'animation
+        // depuis l'opacité actuelle. Le contrôle est encore visible :
+        // il n'est pas nécessaire d'envoyer showIcons.
         if (iconsAreVisible)
-            return;
+        {
+            if (fadeAnimationsEnabled &&
+                iconFadeController != null &&
+                iconFadeController.IsAnimating &&
+                iconFadeController.TargetAlpha == 0)
+            {
+                if (!iconFadeController.AnimateTo(
+                        255,
+                        fadeInDurationMilliseconds,
+                        null))
+                {
+                    iconFadeController.Restore();
+                }
+            }
 
+            return;
+        }
+
+        if (fadeAnimationsEnabled &&
+            iconFadeController != null &&
+            iconFadeController.PrepareForShow())
+        {
+            if (SendWallpaperCommand(
+                    "showIcons",
+                    true))
+            {
+                iconsAreVisible = true;
+
+                if (!iconFadeController.AnimateTo(
+                        255,
+                        fadeInDurationMilliseconds,
+                        null))
+                {
+                    iconFadeController.Restore();
+                }
+
+                WriteLog(
+                    "État interne : icônes = VISIBLES (fondu entrant).");
+
+                return;
+            }
+
+            iconFadeController.Restore();
+        }
+
+        // Repli : comportement instantané d'origine si le contrôle du
+        // bureau est introuvable ou si l'animation est désactivée.
         if (SendWallpaperCommand(
                 "showIcons"))
         {
@@ -1676,34 +2295,28 @@ class Program
 
     private static void HideIcons()
     {
-        // Garde-fou : aucune commande ne doit être envoyée si les
-        // icônes sont déjà cachées.
         if (!iconsAreVisible)
+            return;
+
+        // Lancer le fondu sortant. En cas d'échec de l'accès au contrôle
+        // SysListView32, revenir au masquage instantané d'origine.
+        if (fadeAnimationsEnabled &&
+            iconFadeController != null &&
+            iconFadeController.AnimateTo(
+                0,
+                fadeOutDurationMilliseconds,
+                success =>
+                {
+                    if (!success)
+                        iconFadeController?.Restore();
+
+                    CompleteHideIcons(true);
+                }))
         {
             return;
         }
 
-        WriteLog(
-            "HideIcons() : tentative d'envoi " +
-            "de la commande hideIcons.");
-
-        if (SendWallpaperCommand(
-                "hideIcons"))
-        {
-            iconsAreVisible = false;
-
-            WriteLog(
-                "État interne : icônes = CACHÉES.");
-
-            HideMouseCursor();
-        }
-        else
-        {
-            WriteLog(
-                "HideIcons() : " +
-                "SendWallpaperCommand() a signalé " +
-                "un ÉCHEC.");
-        }
+        CompleteHideIcons(false);
     }
 
     // --------------------------------------------------------------------
@@ -2453,11 +3066,40 @@ class Program
 
         activeMenuForm = ModernMenuForm.CreateSettingsMenu(
             inactivityDelaySeconds,
+            fadeAnimationsEnabled,
+            fadeInDurationMilliseconds,
+            fadeOutDurationMilliseconds,
             startWithWindows,
             hideCursorWithIcons,
             () =>
             {
                 ShowDelayMenu();
+            },
+            () =>
+            {
+                fadeAnimationsEnabled =
+                    !fadeAnimationsEnabled;
+
+                if (!fadeAnimationsEnabled)
+                    iconFadeController?.Restore();
+
+                SaveSettings();
+
+                WriteLog(
+                    $"Animation de fondu : " +
+                    $"{(fadeAnimationsEnabled ? "ACTIVÉE" : "DÉSACTIVÉE")}.");
+
+                ShowSettingsMenu();
+            },
+            () =>
+            {
+                ShowFadeDurationMenu(
+                    true);
+            },
+            () =>
+            {
+                ShowFadeDurationMenu(
+                    false);
             },
             () =>
             {
@@ -2491,6 +3133,39 @@ class Program
     private static void ShowDelayMenu()
     {
         CloseCurrentMenuOnly();
+    private static void ShowFadeDurationMenu(bool fadeIn)
+    {
+        CloseCurrentMenuOnly();
+
+        int selectedDuration =
+            fadeIn
+                ? fadeInDurationMilliseconds
+                : fadeOutDurationMilliseconds;
+
+        activeMenuForm = ModernMenuForm.CreateFadeDurationMenu(
+            fadeIn
+                ? "Durée du fondu entrant"
+                : "Durée du fondu sortant",
+            selectedDuration,
+            value =>
+            {
+                if (fadeIn)
+                    fadeInDurationMilliseconds = value;
+                else
+                    fadeOutDurationMilliseconds = value;
+
+                SaveSettings();
+                ShowSettingsMenu();
+            },
+            () =>
+            {
+                ShowSettingsMenu();
+            });
+
+        ShowMenuAtTray(activeMenuForm);
+    }
+
+
 
         activeMenuForm = ModernMenuForm.CreateDelayMenu(
             inactivityDelaySeconds,
@@ -2988,9 +3663,15 @@ class Program
 
         public static ModernMenuForm CreateSettingsMenu(
             int delay,
+            bool fadeEnabled,
+            int fadeInDuration,
+            int fadeOutDuration,
             bool startupEnabled,
             bool hideCursorEnabled,
             Action delayAction,
+            Action fadeToggleAction,
+            Action fadeInAction,
+            Action fadeOutAction,
             Action startupAction,
             Action cursorAction,
             Action backAction)
@@ -2998,8 +3679,7 @@ class Program
             ModernMenuForm form =
                 new ModernMenuForm(
                     HeaderHeight +
-                    RowHeight * 3 +
-                    2 +
+                    RowHeight * 6 +
                     12);
 
             form.AddHeader(
@@ -3018,8 +3698,32 @@ class Program
 
             form.AddRow(
                 "",
-                "Démarrer avec Windows",
+                "Animation de fondu",
                 firstRowY + RowHeight,
+                fadeToggleAction,
+                fadeEnabled,
+                false);
+
+            form.AddRow(
+                "",
+                $"Fondu entrant : {fadeInDuration} ms",
+                firstRowY + RowHeight * 2,
+                fadeInAction,
+                false,
+                true);
+
+            form.AddRow(
+                "",
+                $"Fondu sortant : {fadeOutDuration} ms",
+                firstRowY + RowHeight * 3,
+                fadeOutAction,
+                false,
+                true);
+
+            form.AddRow(
+                "",
+                "Démarrer avec Windows",
+                firstRowY + RowHeight * 4,
                 startupAction,
                 startupEnabled,
                 false,
@@ -3029,12 +3733,43 @@ class Program
             form.AddRow(
                 "",
                 "Masquer le curseur avec les icônes",
-                firstRowY + RowHeight * 2,
+                firstRowY + RowHeight * 5,
                 cursorAction,
                 hideCursorEnabled,
                 false,
                 null,
                 MenuIconKind.Cursor);
+
+            return form;
+        }
+
+        public static ModernMenuForm CreateFadeDurationMenu(
+            string title,
+            int selectedDuration,
+            Action<int> selectAction,
+            Action backAction)
+        {
+            ModernMenuForm form =
+                new ModernMenuForm(
+                    HeaderHeight +
+                    RowHeight * FadeDurationOptions.Length +
+                    12);
+
+            form.AddHeader(
+                title,
+                backAction);
+
+            for (int i = 0; i < FadeDurationOptions.Length; i++)
+            {
+                int value = FadeDurationOptions[i];
+
+                form.AddRow(
+                    " ",
+                    $"{value} ms",
+                    HeaderHeight + i * RowHeight,
+                    () => selectAction(value),
+                    value == selectedDuration);
+            }
 
             return form;
         }
@@ -3347,6 +4082,11 @@ class Program
         // Charger les préférences.
         LoadSettings();
 
+        // Le contrôleur utilise un timer WinForms et doit être créé
+        // sur le thread UI principal.
+        iconFadeController =
+            new DesktopIconFadeController();
+
         WriteLog(
             "============================================================");
 
@@ -3354,7 +4094,10 @@ class Program
             $"APPLICATION DÉMARRÉE — " +
             $"délai={inactivityDelaySeconds}s, " +
             $"démarrage Windows=" +
-            $"{(startWithWindows ? "activé" : "désactivé")}.");
+            $"{(startWithWindows ? "activé" : "désactivé")}, " +
+            $"fondu=" +
+            $"{(fadeAnimationsEnabled ? "activé" : "désactivé")} " +
+            $"({fadeInDurationMilliseconds}/{fadeOutDurationMilliseconds} ms).");
 
         // Si le démarrage automatique est activé,
         // s'assurer que le raccourci existe.
@@ -3366,6 +4109,8 @@ class Program
         // ---------------------------------------------------------------
         // SÉCURITÉ AU DÉMARRAGE
         // ---------------------------------------------------------------
+
+        iconFadeController?.Restore();
 
         SendWallpaperCommand(
             "showIcons",
@@ -3455,6 +4200,7 @@ class Program
                 // Toujours restaurer les icônes
                 // et le curseur avant de quitter.
                 ShowMouseCursor();
+                iconFadeController?.Restore();
 
                 SendWallpaperCommand(
                     "showIcons",
@@ -3470,6 +4216,9 @@ class Program
 
                 mouseTimer?.Stop();
                 mouseTimer?.Dispose();
+
+                iconFadeController?.Dispose();
+                iconFadeController = null;
             };
 
         Application.Run();
