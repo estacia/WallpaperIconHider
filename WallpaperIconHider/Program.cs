@@ -3133,6 +3133,25 @@ class Program
     private static void ShowDelayMenu()
     {
         CloseCurrentMenuOnly();
+
+        activeMenuForm = ModernMenuForm.CreateDelayMenu(
+            inactivityDelaySeconds,
+            value =>
+            {
+                inactivityDelaySeconds = value;
+                SaveSettings();
+                lastMouseMovement = DateTime.Now;
+                ShowIcons();
+                CloseCustomMenus();
+            },
+            () =>
+            {
+                ShowSettingsMenu();
+            });
+
+        ShowMenuAtTray(activeMenuForm);
+    }
+
     private static void ShowFadeDurationMenu(bool fadeIn)
     {
         CloseCurrentMenuOnly();
@@ -3156,26 +3175,6 @@ class Program
 
                 SaveSettings();
                 ShowSettingsMenu();
-            },
-            () =>
-            {
-                ShowSettingsMenu();
-            });
-
-        ShowMenuAtTray(activeMenuForm);
-    }
-
-
-
-        activeMenuForm = ModernMenuForm.CreateDelayMenu(
-            inactivityDelaySeconds,
-            value =>
-            {
-                inactivityDelaySeconds = value;
-                SaveSettings();
-                lastMouseMovement = DateTime.Now;
-                ShowIcons();
-                CloseCustomMenus();
             },
             () =>
             {
